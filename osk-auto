@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Keep the on-screen keyboard (squeekboard) collapsed while a physical
+keyboard is connected; let it pop up by itself again when there is none.
+
+It only switches squeekboard's automatic pop-up (the GNOME setting
+screen-keyboard-enabled), so the taskbar keyboard button still shows it
+whenever you want. install.sh starts it at login
+(~/.config/autostart/osk-auto.desktop).
+
+A physical keyboard = an input device with letter keys AND keyboard LEDs
+(Caps Lock). The touchscreen also reports letter keys but has no LEDs, so it
+doesn't count. A wireless receiver counts while it is plugged in.
+
+    osk-auto            run (checks every 2 seconds)
+    osk-auto --status   show what it sees and exit
+"""
+
+import subprocess
+import sys
+import time
+
+SCHEMA = "org.gnome.desktop.a11y.applications"
+KEY = "screen-keyboard-enabled"
+OSK = ["sm.puri.OSK0", "/sm/puri/OSK0", "sm.puri.OSK0"]
+LETTERS = (16, 30, 44, 57)          # KEY_Q, KEY_A, KEY_Z, KEY_SPACE
+
+
+def keyboards():
+    """Names of the physical keyboards connected now."""
+    try:
+        text = open("/proc/bus/input/devices").read()
+    except OSError:
+        return []
+    found = []
+    for block in text.strip().split("\n\n"):
+        name, handlers, keys = "", "", 0
+        for line in block.splitlines():
+            if line.startswith("N: Name="):
+                name = line[8:].strip('"')
+            elif line.startswith("H: Handlers="):
+                handlers = line[12:].split()
+            elif line.startswith("B: KEY="):
+                for w in line[7:].split():
+                    keys = (keys << 64) | int(w, 16)
+        if "kbd" in handlers and "leds" in handlers and all(keys >> k & 1 for k in LETTERS):
+            found.append(name)
+    return found
+
+
+def run(*cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def set_auto(on):
+    run("gsettings", "set", SCHEMA, KEY, "true" if on else "false")
+    if not on:          # a keyboard just came: put the on-screen one away now
+        run("busctl", "--user", "call", *OSK, "SetVisible", "b", "false")
+
+
+def main():
+    if "--status" in sys.argv:
+        kb = keyboards()
+        print("physical keyboards:", ", ".join(kb) or "none")
+        print("automatic pop-up:", run("gsettings", "get", SCHEMA, KEY))
+        return
+    last = None
+    while True:
+        present = bool(keyboards())
+        if present != last:
+            set_auto(not present)
+            last = present
+        time.sleep(2)
+
+
+if __name__ == "__main__":
+    main()
